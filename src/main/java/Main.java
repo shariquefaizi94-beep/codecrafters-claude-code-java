@@ -593,7 +593,7 @@ public class Main {
             for (Skill skill : skills.values()) {
                 sb.append("- ").append(skill.name()).append(": ").append(skill.description()).append("\n");
             }
-            sb.append("\nIf a skill matches the user's request, call the Skill tool with its name and follow the instructions it returns.");
+            sb.append("\nIf a skill matches the user's request and its instructions are not already loaded in the conversation, call the Skill tool with its name and follow the instructions it returns.");
             parts.add(sb.toString());
         }
         if (hasLsp) {
