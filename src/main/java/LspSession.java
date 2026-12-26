@@ -3,6 +3,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -21,8 +22,11 @@ final class LspSession {
 
     private record Diagnostic(int line, int character, String message) {}
 
+    /** What the server was last told about an open file. */
+    private record OpenDocument(Path path, int version, String text) {}
+
     private final LSPClient client;
-    private final Map<String, Integer> openDocVersions = new LinkedHashMap<>();
+    private final Map<String, OpenDocument> openDocuments = new LinkedHashMap<>();
     private final Map<String, Set<Diagnostic>> lastShownDiagnostics = new LinkedHashMap<>();
     private long notificationCursor = 0;
 
@@ -36,18 +40,52 @@ final class LspSession {
             return;
         }
         String uri = toUri(path);
-        Integer currentVersion = openDocVersions.get(uri);
-        if (currentVersion == null) {
-            didOpen(uri, languageId, content);
-            return;
+        OpenDocument current = openDocuments.get(uri);
+        if (current == null) {
+            didOpen(path, languageId, content);
+        } else {
+            didChange(uri, current, content);
         }
-        int nextVersion = currentVersion + 1;
+    }
+
+    /** Tells the server about open files that changed on disk without going through Write. */
+    void syncOpenDocuments() throws Exception {
+        for (Map.Entry<String, OpenDocument> entry : List.copyOf(openDocuments.entrySet())) {
+            String uri = entry.getKey();
+            OpenDocument document = entry.getValue();
+            if (!Files.exists(document.path())) {
+                didClose(uri);
+                continue;
+            }
+            String text;
+            try {
+                text = Files.readString(document.path(), StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                System.err.println("[lsp] could not re-read " + document.path() + ": " + e);
+                continue;
+            }
+            if (!text.equals(document.text())) {
+                didChange(uri, document, text);
+            }
+        }
+    }
+
+    private void didChange(String uri, OpenDocument current, String content) throws Exception {
+        int nextVersion = current.version() + 1;
         ObjectNode payload = payload("textDocument/didChange");
         ObjectNode params = payload.withObject("/params");
         params.putObject("textDocument").put("uri", uri).put("version", nextVersion);
         params.putArray("contentChanges").addObject().put("text", content);
         send("notify", payload);
-        openDocVersions.put(uri, nextVersion);
+        openDocuments.put(uri, new OpenDocument(current.path(), nextVersion, content));
+    }
+
+    private void didClose(String uri) throws Exception {
+        ObjectNode payload = payload("textDocument/didClose");
+        payload.withObject("/params").putObject("textDocument").put("uri", uri);
+        send("notify", payload);
+        openDocuments.remove(uri);
+        lastShownDiagnostics.remove(uri);
     }
 
     String goToDefinition(String filePath, int line, int character) throws Exception {
@@ -139,8 +177,8 @@ final class LspSession {
             String uri = normalizeUri(rawUri);
             // Skip results computed for an older version of the document.
             if (params.hasNonNull("version")) {
-                Integer sentVersion = openDocVersions.get(uri);
-                if (sentVersion == null || params.get("version").asInt() != sentVersion) {
+                OpenDocument document = openDocuments.get(uri);
+                if (document == null || params.get("version").asInt() != document.version()) {
                     continue;
                 }
             }
@@ -187,6 +225,7 @@ final class LspSession {
     private JsonNode requestAt(String method, String filePath, int line, int character,
             boolean includeDeclaration) throws Exception {
         Path path = CWD.resolve(filePath).toAbsolutePath().normalize();
+        syncOpenDocuments();
         ensureDocumentOpen(path);
 
         ObjectNode payload = payload(method);
@@ -200,18 +239,18 @@ final class LspSession {
     }
 
     private void ensureDocumentOpen(Path path) throws Exception {
-        String uri = toUri(path);
-        if (openDocVersions.containsKey(uri)) {
+        if (openDocuments.containsKey(toUri(path))) {
             return;
         }
         String languageId = languageIdFor(path);
         if (languageId == null) {
             throw new IllegalArgumentException("Unsupported file extension for LSP: " + path);
         }
-        didOpen(uri, languageId, Files.readString(path, StandardCharsets.UTF_8));
+        didOpen(path, languageId, Files.readString(path, StandardCharsets.UTF_8));
     }
 
-    private void didOpen(String uri, String languageId, String text) throws Exception {
+    private void didOpen(Path path, String languageId, String text) throws Exception {
+        String uri = toUri(path);
         ObjectNode payload = payload("textDocument/didOpen");
         payload.withObject("/params").putObject("textDocument")
                 .put("uri", uri)
@@ -219,7 +258,7 @@ final class LspSession {
                 .put("version", 1)
                 .put("text", text);
         send("notify", payload);
-        openDocVersions.put(uri, 1);
+        openDocuments.put(uri, new OpenDocument(path, 1, text));
     }
 
     private static ObjectNode payload(String method) {

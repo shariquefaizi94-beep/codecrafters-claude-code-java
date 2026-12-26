@@ -13,8 +13,7 @@ import java.util.stream.Stream;
 
 /** The skills found under .claude/skills, keyed by folder name. */
 final class Skills {
-    private static final Pattern INDEXED_ARGUMENT = Pattern.compile("\\$ARGUMENTS\\[(\\d+)]");
-    private static final Pattern SHORTHAND_ARGUMENT = Pattern.compile("\\$(\\d+)(?!\\d)");
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\$ARGUMENTS(?:\\[(\\d+)])?|\\$(\\d+)");
 
     record Skill(String folderName, String name, String description, String context, String body) {
         /** A forked skill runs in a subagent with its own conversation. */
@@ -200,19 +199,19 @@ final class Skills {
         return quoted ? value.substring(1, value.length() - 1) : value;
     }
 
-    /** Fills in $ARGUMENTS[n], then $ARGUMENTS, then $n. */
+    /**
+     * Fills in $ARGUMENTS[n], $ARGUMENTS and $n, using "" for an index with no argument.
+     * One pass over the body, so a "$5" typed by the user is not treated as a placeholder.
+     */
     private static String substituteArguments(String body, String rawArgs) {
         String all = rawArgs.trim();
         String[] parts = all.isEmpty() ? new String[0] : all.split("\\s+");
 
-        String result = replaceIndexed(INDEXED_ARGUMENT, body, parts).replace("$ARGUMENTS", all);
-        return replaceIndexed(SHORTHAND_ARGUMENT, result, parts);
-    }
-
-    /** Replaces each match with the argument at the index in group 1, or "" if there is none. */
-    private static String replaceIndexed(Pattern pattern, String text, String[] parts) {
-        return pattern.matcher(text).replaceAll((MatchResult match) -> {
-            String digits = match.group(1);
+        return PLACEHOLDER.matcher(body).replaceAll((MatchResult match) -> {
+            String digits = match.group(1) != null ? match.group(1) : match.group(2);
+            if (digits == null) {
+                return Matcher.quoteReplacement(all);
+            }
             // More than nine digits may not fit in an int, and no prompt has that many arguments.
             int index = digits.length() > 9 ? parts.length : Integer.parseInt(digits);
             return Matcher.quoteReplacement(index < parts.length ? parts[index] : "");
