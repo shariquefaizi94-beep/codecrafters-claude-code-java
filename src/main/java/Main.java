@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 public class Main {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
             .connectTimeout(Duration.ofSeconds(30))
             .build();
     private static final int MAX_ITERATIONS = 50;
