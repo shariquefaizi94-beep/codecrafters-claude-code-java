@@ -3,8 +3,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -14,6 +14,8 @@ import java.util.concurrent.TimeUnit;
 final class Tools {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final int BASH_TIMEOUT_SECONDS = 60;
+    static final int MAX_READ_CHARS = 100_000;
+    static final int MAX_BASH_BYTES = 30_000;
 
     private Tools() {}
 
@@ -95,7 +97,20 @@ final class Tools {
         if (!Files.exists(path)) {
             return "Error: file not found: " + filePath;
         }
-        return Files.readString(path, StandardCharsets.UTF_8);
+        String content;
+        try {
+            content = Files.readString(path, StandardCharsets.UTF_8);
+        } catch (CharacterCodingException e) {
+            return "Error: not a UTF-8 text file: " + filePath;
+        }
+        if (content.length() <= MAX_READ_CHARS) {
+            return content;
+        }
+        // Do not cut a surrogate pair in half.
+        int end = Character.isHighSurrogate(content.charAt(MAX_READ_CHARS - 1)) ? MAX_READ_CHARS - 1 : MAX_READ_CHARS;
+        return content.substring(0, end)
+                + "\n[truncated: showing the first " + end + " of " + content.length()
+                + " characters. Use Bash to read the rest, and do not overwrite this file from this partial view.]";
     }
 
     static String write(JsonNode args, LspSession lsp) throws Exception {
@@ -103,7 +118,11 @@ final class Tools {
         if (filePath.isEmpty()) {
             return "Error: missing file_path";
         }
-        String content = args.path("content").asText("");
+        // An empty string is a valid way to empty a file, but a missing one must not wipe it.
+        if (!args.path("content").isTextual()) {
+            return "Error: missing content (must be a string); nothing was written";
+        }
+        String content = args.path("content").asText();
         Path path = resolve(filePath);
         Path parent = path.getParent();
         if (parent != null) {
@@ -125,10 +144,11 @@ final class Tools {
         Process process = new ProcessBuilder("bash", "-c", command)
                 .redirectErrorStream(true)
                 .start();
+        process.getOutputStream().close(); // commands that read stdin see end of file instead of hanging
 
         // Drain the output on another thread so a chatty command cannot block on a full pipe.
         // Copying as it arrives keeps partial output if the command times out or leaves a child running.
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        BoundedOutput output = new BoundedOutput(MAX_BASH_BYTES);
         Thread reader = new Thread(() -> {
             try {
                 process.getInputStream().transferTo(output);
@@ -142,11 +162,11 @@ final class Tools {
             process.descendants().forEach(ProcessHandle::destroyForcibly);
             process.destroyForcibly();
             reader.join(2000);
-            return output.toString(StandardCharsets.UTF_8) + "\nError: command timed out after " + BASH_TIMEOUT_SECONDS + " seconds";
+            return output.text() + "\nError: command timed out after " + BASH_TIMEOUT_SECONDS + " seconds";
         }
         reader.join(5000);
 
-        String result = output.toString(StandardCharsets.UTF_8);
+        String result = output.text();
         int exitCode = process.exitValue();
         if (exitCode != 0) {
             result += (result.isEmpty() || result.endsWith("\n") ? "" : "\n") + "[exit code: " + exitCode + "]";

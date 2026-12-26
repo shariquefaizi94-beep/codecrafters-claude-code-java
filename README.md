@@ -23,6 +23,7 @@ All sources are in `src/main/java`:
 | `Main.java` | Entry point: configuration, system prompt and first messages |
 | `Agent.java` | The agent loop, the model API call and tool dispatch |
 | `Tools.java` | Tool schemas and the Read, Write, Bash and LSP tools |
+| `BoundedOutput.java` | Caps how much command output is kept |
 | `Skills.java` | Skill discovery, `/name` commands and argument substitution |
 | `LspSession.java` | Document sync, definitions, references and diagnostics |
 | `LSPClient.java` | LSP transport supplied by the course |
@@ -37,3 +38,7 @@ All sources are in `src/main/java`:
    you submit, so you don't need a key to pass stages.
 4. Run `codecrafters submit` to submit your solution to CodeCrafters. Test
    output will be streamed to your terminal.
+
+# Tests
+
+Run `mvn -Ptests test`. The tests use a local fake server, so they need no API key.

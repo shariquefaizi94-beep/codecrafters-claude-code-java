@@ -19,6 +19,8 @@ final class Agent {
             .connectTimeout(Duration.ofSeconds(30))
             .build();
     private static final int MAX_ITERATIONS = 50;
+    private static final int MAX_ATTEMPTS = 4;
+    private static final long MAX_RETRY_DELAY_SECONDS = 30;
 
     private final String endpoint;
     private final String apiKey;
@@ -93,7 +95,7 @@ final class Agent {
                 .POST(HttpRequest.BodyPublishers.ofString(MAPPER.writeValueAsString(body), StandardCharsets.UTF_8))
                 .build();
 
-        HttpResponse<String> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        HttpResponse<String> response = sendWithRetries(request);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new RuntimeException("API request failed with status " + response.statusCode() + ": " + response.body());
         }
@@ -103,6 +105,28 @@ final class Agent {
             throw new RuntimeException("no choices in response: " + response.body());
         }
         return choices.get(0).path("message");
+    }
+
+    /** Retries rate limits and server errors, waiting 1, 2 then 4 seconds unless the server says how long. */
+    private static HttpResponse<String> sendWithRetries(HttpRequest request) throws IOException, InterruptedException {
+        for (int attempt = 1; ; attempt++) {
+            HttpResponse<String> response =
+                    HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            int status = response.statusCode();
+            boolean retryable = status == 429 || status >= 500;
+            if (!retryable || attempt == MAX_ATTEMPTS) {
+                return response;
+            }
+            long delay = retryDelaySeconds(response.headers().firstValue("Retry-After").orElse(""), attempt);
+            System.err.println("[api] status " + status + ", retrying in " + delay + "s");
+            Thread.sleep(Duration.ofSeconds(delay));
+        }
+    }
+
+    static long retryDelaySeconds(String retryAfter, int attempt) {
+        // Retry-After can also be a date; that form falls back to the default delay.
+        long delay = retryAfter.matches("\\d{1,9}") ? Long.parseLong(retryAfter) : 1L << (attempt - 1);
+        return Math.min(delay, MAX_RETRY_DELAY_SECONDS);
     }
 
     /** Failures are returned as text so the model can react to them. */
@@ -115,7 +139,7 @@ final class Agent {
             return switch (name) {
                 case "Read" -> Tools.read(args);
                 case "Write" -> Tools.write(args, lsp);
-                case "Bash" -> Tools.bash(args);
+                case "Bash" -> runBash(args);
                 case "Skill" -> allowSkillTool
                         ? useSkill(args)
                         : "Error: Skill tool is not available inside a subagent";
@@ -125,6 +149,18 @@ final class Agent {
         } catch (Exception e) {
             return "Error executing tool " + name + ": " + e.getMessage();
         }
+    }
+
+    private String runBash(JsonNode args) throws Exception {
+        String result = Tools.bash(args);
+        if (lsp != null) {
+            try {
+                lsp.syncOpenDocuments(); // the command may have edited files the server has open
+            } catch (Exception e) {
+                System.err.println("[lsp] failed to sync after Bash: " + e.getMessage());
+            }
+        }
+        return result;
     }
 
     private String useSkill(JsonNode args) throws Exception {
