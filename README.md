@@ -14,23 +14,24 @@ calling, agent loop, and how to integrate multiple tools into an AI assistant.
 **Note**: If you're viewing this repo on GitHub, head over to
 [codecrafters.io](https://codecrafters.io) to try the challenge.
 
-# Passing the first stage
+# Code layout
 
-The entry point for your `claude-code` implementation is in
-`src/main/java/Main.java`. Study and uncomment the relevant code, and submit to
-pass the first stage:
+All sources are in `src/main/java`:
 
-```sh
-codecrafters submit
-```
+| File | Contents |
+| --- | --- |
+| `Main.java` | Entry point: configuration, system prompt and first messages |
+| `Agent.java` | The agent loop, the model API call and tool dispatch |
+| `Tools.java` | Tool schemas and the Read, Write, Bash and LSP tools |
+| `Skills.java` | Skill discovery, `/name` commands and argument substitution |
+| `LspSession.java` | Document sync, definitions, references and diagnostics |
+| `LSPClient.java` | LSP transport supplied by the course |
 
-# Stage 2 & beyond
-
-Note: This section is for stages 2 and beyond.
+# Running it
 
 1. Ensure you have `mvn` installed locally.
 2. Run `./your_program.sh` to run your program, which is implemented in
-   `src/main/java/Main.java`.
+   `src/main/java`.
 3. Local runs need your own [OpenRouter API key](https://openrouter.ai/keys) in
    the `OPENROUTER_API_KEY` environment variable. CodeCrafters sets this when
    you submit, so you don't need a key to pass stages.
